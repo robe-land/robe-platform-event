@@ -47,6 +47,7 @@ type CapturedMessage = {
   event_type: string | null;
   correlation_id: string | null;
   causation_id: string | null;
+  trace_id: string | null;
   identifiers: Record<string, string>;
   broker_published_at: string | null;
   event_timestamp: string | null;
@@ -582,7 +583,7 @@ function MessageObservationView() {
     </div>}
     {session && <>
       <div className="observation-filters">
-        <label htmlFor="observation-identifier">Exact message, event, correlation, causation, or payload identifier</label>
+        <label htmlFor="observation-identifier">Exact message, event, correlation, causation, trace, or payload identifier</label>
         <input id="observation-identifier" value={identifier} onChange={(event) => setIdentifier(event.target.value)}
           placeholder="Paste an identifier from a captured message" />
         <label htmlFor="observation-topic-filter">Topic</label>
@@ -611,6 +612,9 @@ function MessageObservationView() {
                 </button>
                 {Object.entries(item.identifiers).map(([name, value]) => <button className="identifier-chip"
                   key={`${name}:${value}`} onClick={() => setIdentifier(value)}>{name}: {value}</button>)}
+                {item.trace_id && <button className="identifier-chip" onClick={() => setIdentifier(item.trace_id ?? "")}>
+                  trace_id: {item.trace_id}
+                </button>}
               </div>
             </article>
           </li>)}</ul>
@@ -623,6 +627,11 @@ function MessageObservationView() {
               <dt>Broker published</dt><dd>{detail.broker_published_at ?? "not supplied"}</dd>
               <dt>Event occurred</dt><dd>{detail.event_timestamp ?? "not supplied"}</dd>
               <dt>Observed by Workbench</dt><dd>{detail.observed_at}</dd>
+              <dt>Distributed trace</dt><dd>{detail.trace_id
+                ? <a href={`http://127.0.0.1:16686/trace/${detail.trace_id}`} target="_blank" rel="noopener noreferrer">
+                    {detail.trace_id} · Open Jaeger
+                  </a>
+                : "No valid trace context"}</dd>
             </dl>
             {detail.data_omitted && <p className="resource-warning">Message data omitted because it exceeds the per-message capture limit ({detail.message_bytes} bytes).</p>}
             <h4>Event envelope</h4>

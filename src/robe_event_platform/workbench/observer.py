@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from google.api_core.exceptions import GoogleAPICallError, NotFound
 from google.cloud import pubsub_v1
 
+from robe_event_platform import telemetry
 from robe_event_platform.local_config import LOCAL_EMULATOR_HOST, LOCAL_PROJECT_ID, require_local_pubsub
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ class CapturedMessage:
     event_type: str | None
     identifiers: dict[str, str]
     attributes: dict[str, str]
+    trace_id: str | None
     message_bytes: int
     data_omitted: bool
     raw_data: str | None
@@ -55,6 +57,7 @@ class CapturedMessage:
             "event_type": self.event_type,
             "correlation_id": self.identifiers.get("correlation_id"),
             "causation_id": self.identifiers.get("causation_id"),
+            "trace_id": self.trace_id,
             "identifiers": self.identifiers,
             "broker_published_at": self.broker_published_at,
             "event_timestamp": self.event_timestamp,
@@ -171,6 +174,7 @@ def _captured_message(topic: str, received: Any) -> CapturedMessage:
         str(key): str(value)
         for key, value in getattr(message, "attributes", {}).items()
     }
+    trace_id = telemetry.trace_id_from_attributes(attributes)
     return CapturedMessage(
         capture_id=uuid4(),
         topic=topic,
@@ -181,6 +185,7 @@ def _captured_message(topic: str, received: Any) -> CapturedMessage:
         event_type=event_type,
         identifiers=identifiers,
         attributes=attributes,
+        trace_id=trace_id,
         message_bytes=len(raw),
         data_omitted=data_omitted,
         raw_data=raw_data,
@@ -457,7 +462,11 @@ class ObservationManager:
         if identifier:
             rows = [
                 row for row in rows
-                if identifier == row.message_id or identifier in row.identifiers.values()
+                if (
+                    identifier == row.message_id
+                    or identifier == row.trace_id
+                    or identifier in row.identifiers.values()
+                )
             ]
         if topic:
             rows = [row for row in rows if topic == row.topic]

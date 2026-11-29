@@ -14,6 +14,8 @@ from robe_event_platform.workbench import api, observer
 
 REQUEST_TOPIC = "projects/robe-local/topics/communication-email-retrieval-requests"
 EVENT_TOPIC = "projects/robe-local/topics/communication-email-retrieved"
+TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
+TRACEPARENT = f"00-{TRACE_ID}-00f067aa0ba902b7-01"
 EVENT = {
     "event_id": "4ba681cb-3a4b-4dd0-a81e-817825b12368",
     "event_type": "communication.email.retrieved",
@@ -54,7 +56,7 @@ class FakeSubscriber:
                 data=json.dumps(EVENT).encode(),
                 message_id="broker-message-7",
                 publish_time=datetime(2026, 11, 27, 14, tzinfo=timezone.utc),
-                attributes={"trace_hint": "synthetic"},
+                attributes={"trace_hint": "synthetic", "traceparent": TRACEPARENT},
             )
             return SimpleNamespace(received_messages=[
                 SimpleNamespace(message=message, ack_id="observer-ack-7"),
@@ -95,7 +97,9 @@ def test_observer_uses_and_acknowledges_only_its_own_subscriptions(monkeypatch) 
     assert messages[0]["message_id"] == "broker-message-7"
     assert messages[0]["event_id"] == EVENT["event_id"]
     assert messages[0]["correlation_id"] == EVENT["correlation_id"]
+    assert messages[0]["trace_id"] == TRACE_ID
     assert manager.messages(session_id, identifier="gmail-fixture-001")["messages"] == messages
+    assert manager.messages(session_id, identifier=TRACE_ID)["messages"] == messages
 
     detail = manager.message(session_id, UUID(messages[0]["capture_id"]))
     assert detail["broker_published_at"] == "2026-11-27T14:00:00+00:00"
@@ -103,11 +107,27 @@ def test_observer_uses_and_acknowledges_only_its_own_subscriptions(monkeypatch) 
     assert detail["observed_at"] != detail["event_timestamp"]
     assert detail["event_envelope"]["event_id"] == EVENT["event_id"]
     assert detail["synthetic_payload"] == EVENT["payload"]
-    assert detail["attributes"] == {"trace_hint": "synthetic"}
+    assert detail["attributes"] == {"trace_hint": "synthetic", "traceparent": TRACEPARENT}
 
     stopped = manager.stop(session_id)
     assert stopped["status"] == "stopped"
     assert set(subscriber.deleted) == owned_paths
+
+
+def test_observer_ignores_malformed_trace_context() -> None:
+    received = SimpleNamespace(
+        message=SimpleNamespace(
+            data=json.dumps(EVENT).encode(),
+            message_id="malformed-trace-message",
+            publish_time=None,
+            attributes={"traceparent": "not-a-trace-context"},
+        ),
+    )
+
+    captured = observer._captured_message(REQUEST_TOPIC, received)
+
+    assert captured.trace_id is None
+    assert captured.identifiers["event_id"] == EVENT["event_id"]
 
 
 def test_large_message_data_is_omitted_but_capture_metadata_is_retained() -> None:

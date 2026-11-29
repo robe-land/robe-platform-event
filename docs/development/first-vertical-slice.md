@@ -228,7 +228,57 @@ subscription inventory after an interrupted session; identify any
 application-owned subscriptions. The synthetic-data confirmation is a
 developer attestation, not content validation: any publisher on an observed
 topic can send data to the observer. Structured service telemetry and
-performance benchmarking are not implemented.
+performance benchmarking remain out of scope. The optional local tracing
+workflow below adds distributed trace context and service execution spans
+without changing message-observation or application-processing ownership.
+
+### Optional local distributed tracing
+
+The trace-only local stack is optional. It uses the Platform-owned
+OpenTelemetry Collector and Jaeger on the existing development network; it
+does not connect to GCP or require a paid service. The Collector is not an
+application startup dependency. If it is unavailable, processing continues
+and traces may be dropped.
+
+Start the Pub/Sub emulator and then the optional Collector and Jaeger:
+
+```sh
+docker compose -f compose.yaml up -d pubsub
+docker compose -f compose.telemetry.yaml up -d
+```
+
+In the Gmail service repository, start the synthetic service with OTLP
+export enabled:
+
+```sh
+env OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 docker compose up --build -d
+```
+
+Start the Workbench with local tracing and explicit synthetic publication
+enabled:
+
+```sh
+env OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true docker compose -f compose.yaml -f compose.workbench.yaml up --build -d workbench
+```
+
+Open the Workbench at `http://127.0.0.1:8083` and Jaeger at
+`http://127.0.0.1:16686`. In **Message observation**, select the Gmail
+request and retrieved-event topics, confirm that both contain only permitted
+synthetic, non-sensitive data, and start observation. In **Service topology**,
+explicitly publish the Gmail synthetic retrieval request. The captured request
+and retrieved event show a separate `trace_id`; use it to filter captures or
+open the trace in Jaeger. The trace includes fixture retrieval, normalization,
+and output-publication spans. Fixture retrieval is synthetic, and output
+publication duration measures broker acceptance—not delivery or downstream
+processing.
+
+Trace context uses Pub/Sub attributes and does not alter event JSON or
+`event_id`, `correlation_id`, `causation_id`, or Pub/Sub `message_id`.
+Telemetry excludes email bodies, subjects, sender/address data, and
+email/account/thread identifiers. Local sampling is always on. Omitting
+`OTEL_EXPORTER_OTLP_ENDPOINT` disables export; it is safe to stop the
+Collector while services continue running. Jaeger trace storage is
+ephemeral.
 
 The **Demonstration diagnostics** view retains the reference publisher,
 Item/Audit consumer observations, and diagnostics described below. It is

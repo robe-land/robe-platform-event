@@ -7,6 +7,9 @@ from urllib.error import URLError
 
 import pytest
 from fastapi.testclient import TestClient
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from robe_event_platform.workbench import api, synthetic, topology
 
@@ -122,6 +125,45 @@ def test_publish_validates_and_preserves_identity(configured, monkeypatch):
         "status": "broker_accepted", "topic": TOPIC, "message_id": "broker-message-1",
         "event_id": edited["event_id"], "correlation_id": "correlation-1", "causation_id": None,
     }
+
+
+def test_publish_injects_w3c_context_without_changing_event_data(configured, monkeypatch):
+    calls = []
+
+    class Publisher:
+        transport = None
+
+        def __init__(self):
+            self.transport = self
+
+        def publish(self, topic, data, **kwargs):
+            calls.append((topic, json.loads(data), kwargs))
+            result = Future()
+            result.set_result("broker-message-2")
+            return result
+
+        def close(self):
+            pass
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(synthetic.telemetry, "get_tracer", provider.get_tracer)
+    monkeypatch.setattr(synthetic.pubsub_v1, "PublisherClient", Publisher)
+
+    response = post(configured, request_body())
+
+    assert response.status_code == 200
+    topic, published, attributes = calls[0]
+    assert topic == TOPIC
+    assert published == MESSAGE
+    assert attributes["traceparent"].startswith("00-")
+    assert attributes["retry"] is None
+    assert attributes["timeout"] == 5
+    publish_span = next(span for span in exporter.get_finished_spans() if span.name == "messaging.publish")
+    assert attributes["traceparent"].split("-")[1] == f"{publish_span.context.trace_id:032x}"
+    assert published["event_id"] == MESSAGE["event_id"]
+    provider.shutdown()
 
 
 def test_rejects_invalid_payload_format_and_external_contract_reference(configured, monkeypatch):

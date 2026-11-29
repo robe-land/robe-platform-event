@@ -1,0 +1,25 @@
+name: robe-event-platform-telemetry
+
+services:
+  jaeger:
+    image: jaegertracing/all-in-one:1.76.0
+    ports:
+      - "127.0.0.1:16686:16686"
+    networks:
+      - event-platform-dev
+
+  otel-collector:
+    build:
+      context: .
+      dockerfile: Dockerfile.otel-collector
+    image: robe-event-platform-otel-collector:0.165.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    depends_on:
+      - jaeger
+    networks:
+      - event-platform-dev
+
+networks:
+  event-platform-dev:
+    external: true
+    name: robe-event-platform-dev

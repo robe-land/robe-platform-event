@@ -21,6 +21,7 @@ from robe_event_platform.local_config import (
     AUDIT_SUBSCRIPTION_ID, EVENT_TOPIC_ID, LOCAL_EMULATOR_HOST, LOCAL_PROJECT_ID,
     PROJECTION_SUBSCRIPTION_ID, require_local_pubsub,
 )
+from robe_event_platform import telemetry
 from robe_event_platform.workbench.observations import (
     connect, decode_cursor, event_detail, observations,
 )
@@ -35,8 +36,12 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    yield
-    await run_in_threadpool(observation_manager.close)
+    telemetry.configure_tracing()
+    try:
+        yield
+    finally:
+        await run_in_threadpool(observation_manager.close)
+        telemetry.shutdown_tracing()
 
 
 app = FastAPI(

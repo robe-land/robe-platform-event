@@ -27,6 +27,39 @@ type EventDetail = { event_id: string; sources: Record<string, { status: string;
 type SyntheticTemplate = { id: string; name: string; origin: string; service: string };
 type SyntheticTemplates = { templates: SyntheticTemplate[]; errors: string[] };
 type Publication = { status: string; topic: string; message_id: string; event_id: string | null; correlation_id: string | null; causation_id: string | null };
+type ObservationSession = {
+  session_id: string;
+  status: string;
+  topics: string[];
+  started_at: string;
+  stopped_at: string | null;
+  captured_count: number;
+  received_count: number;
+  evicted_count: number;
+  last_error: string | null;
+  retention_seconds: number;
+};
+type CapturedMessage = {
+  capture_id: string;
+  topic: string;
+  message_id: string;
+  event_id: string | null;
+  event_type: string | null;
+  correlation_id: string | null;
+  causation_id: string | null;
+  identifiers: Record<string, string>;
+  broker_published_at: string | null;
+  event_timestamp: string | null;
+  observed_at: string;
+  message_bytes: number;
+  data_omitted: boolean;
+};
+type CapturedMessageDetail = CapturedMessage & {
+  attributes: Record<string, string>;
+  message: unknown;
+  event_envelope: Record<string, unknown> | null;
+  synthetic_payload: unknown;
+};
 type FlowNode = Node<{ label: React.ReactNode }>;
 type FlowEdge = Edge<{
   label: string;
@@ -365,10 +398,251 @@ function DiagnosticsView({
   </>;
 }
 
+function MessageObservationView() {
+  const [inventory, setInventory] = useState<PubSubInventory | null>(null);
+  const [inventoryError, setInventoryError] = useState("");
+  const [sessions, setSessions] = useState<ObservationSession[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState("");
+  const [selectedTopics, setSelectedTopics] = useState<string[]>([]);
+  const [syntheticConfirmed, setSyntheticConfirmed] = useState(false);
+  const [identifier, setIdentifier] = useState("");
+  const [topicFilter, setTopicFilter] = useState("");
+  const [messages, setMessages] = useState<CapturedMessage[]>([]);
+  const [detail, setDetail] = useState<CapturedMessageDetail | null>(null);
+  const [error, setError] = useState("");
+  const [messageError, setMessageError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const session = sessions.find((item) => item.session_id === selectedSessionId);
+
+  useEffect(() => {
+    let cancelled = false;
+    get<PubSubInventory>("/api/v1/pubsub/resources")
+      .then((result) => { if (!cancelled) { setInventory(result); setInventoryError(""); } })
+      .catch((failure: unknown) => { if (!cancelled) setInventoryError(String(failure)); });
+    get<{ sessions: ObservationSession[] }>("/api/v1/observation-sessions")
+      .then((result) => {
+        if (cancelled) return;
+        setSessions(result.sessions);
+        setSelectedSessionId((current) =>
+          result.sessions.find((item) => item.status !== "stopped")?.session_id
+          ?? (result.sessions.some((item) => item.session_id === current) ? current : result.sessions[0]?.session_id ?? ""),
+        );
+      })
+      .catch((failure: unknown) => { if (!cancelled) setError(String(failure)); });
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedSessionId) { setMessages([]); return; }
+    let cancelled = false;
+    async function refresh() {
+      try {
+        const sessionResult = await get<{ sessions: ObservationSession[] }>("/api/v1/observation-sessions");
+        if (cancelled) return;
+        setSessions(sessionResult.sessions);
+        const params = new URLSearchParams({ limit: "200" });
+        if (identifier) params.set("identifier", identifier);
+        if (topicFilter) params.set("topic", topicFilter);
+        const page = await get<{ messages: CapturedMessage[] }>(
+          `/api/v1/observation-sessions/${encodeURIComponent(selectedSessionId)}/messages?${params}`,
+        );
+        if (!cancelled) { setMessages(page.messages); setMessageError(""); }
+      } catch (failure) {
+        if (!cancelled) setMessageError(String(failure));
+      }
+    }
+    void refresh();
+    const timer = session?.status === "running" || session?.status === "stopping"
+      ? window.setInterval(() => void refresh(), 1000)
+      : undefined;
+    return () => { cancelled = true; if (timer !== undefined) window.clearInterval(timer); };
+  }, [selectedSessionId, identifier, topicFilter, session?.status]);
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    try {
+      const started = await syntheticRequest<ObservationSession>("/api/v1/observation-sessions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ topics: selectedTopics, synthetic_data_confirmed: syntheticConfirmed }),
+      });
+      setSessions((current) => [started, ...current.filter((item) => item.session_id !== started.session_id)]);
+      setSelectedSessionId(started.session_id);
+      setDetail(null);
+    } catch (failure) { setError(String(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function stop() {
+    if (!session) return;
+    setBusy(true);
+    setError("");
+    try {
+      const stopped = await syntheticRequest<ObservationSession>(
+        `/api/v1/observation-sessions/${encodeURIComponent(session.session_id)}/stop`,
+        { method: "POST" },
+      );
+      setSessions((current) => current.map((item) => item.session_id === stopped.session_id ? stopped : item));
+      setSyntheticConfirmed(false);
+    } catch (failure) { setError(String(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function clearSession() {
+    if (!session || session.status !== "stopped") return;
+    setBusy(true);
+    setError("");
+    try {
+      await syntheticRequest(
+        `/api/v1/observation-sessions/${encodeURIComponent(session.session_id)}`,
+        { method: "DELETE" },
+      );
+      setSessions((current) => current.filter((item) => item.session_id !== session.session_id));
+      setSelectedSessionId("");
+      setMessages([]);
+      setDetail(null);
+      setSyntheticConfirmed(false);
+    } catch (failure) { setError(String(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function inspect(captureId: string) {
+    if (!session) return;
+    setError("");
+    try {
+      setDetail(await syntheticRequest<CapturedMessageDetail>(
+        `/api/v1/observation-sessions/${encodeURIComponent(session.session_id)}/messages/${encodeURIComponent(captureId)}`,
+      ));
+    } catch (failure) { setDetail(null); setError(String(failure)); }
+  }
+
+  function toggleTopic(topic: string) {
+    setSelectedTopics((current) =>
+      current.includes(topic) ? current.filter((item) => item !== topic) : [...current, topic],
+    );
+  }
+
+  const active = sessions.some((item) => item.status !== "stopped");
+  return <section aria-labelledby="message-observation-heading">
+    <div className="section-title">
+      <div>
+        <h2 id="message-observation-heading">Local message observation</h2>
+        <p className="note">Select discovered topics, then explicitly start a bounded, Workbench-owned capture session.</p>
+      </div>
+    </div>
+    <p className="note">Observation uses separate pull subscriptions created before capture starts. Only synthetic, non-sensitive data is permitted; confirm this for every selected topic. Broker publication time, event occurrence time, and Workbench observation time are distinct. Observation does not establish service processing or execution duration.</p>
+    {inventoryError && <p role="alert">{inventoryError}</p>}
+    {error && <p role="alert">{error}</p>}
+    {inventory && <>
+      {inventory.topics.status === "unknown" && <p role="alert">{inventory.topics.error ?? "Topic discovery is unavailable."}</p>}
+      {inventory.topics.status === "available" && inventory.topics.resources.length === 0 && <p>No local topics discovered.</p>}
+      <fieldset className="observation-topics" disabled={active || busy || inventory.topics.status !== "available"}>
+        <legend>Discovered local topics</legend>
+        {inventory.topics.resources.map((item) => <label className="topic-choice" key={item.name}>
+          <input type="checkbox" checked={selectedTopics.includes(item.name)} onChange={() => toggleTopic(item.name)} />
+          <code>{item.name}</code>
+        </label>)}
+      </fieldset>
+      <label className="synthetic-confirmation">
+        <input type="checkbox" checked={syntheticConfirmed} disabled={active || busy}
+          onChange={(event) => setSyntheticConfirmed(event.target.checked)} />
+        I confirm every selected topic contains only explicitly permitted synthetic, non-sensitive data.
+      </label>
+      <div className="synthetic-actions">
+        <button onClick={() => void start()}
+          disabled={busy || active || selectedTopics.length === 0 || !syntheticConfirmed}>
+          Start observation
+        </button>
+        {session && session.status !== "stopped" && <button onClick={() => void stop()} disabled={busy}>
+          {session.status === "cleanup_required" ? "Retry stop and cleanup" : "Stop observation"}
+        </button>}
+        {session?.status === "stopped" && <button onClick={() => void clearSession()} disabled={busy}>
+          Clear retained session
+        </button>}
+      </div>
+    </>}
+    {sessions.length > 0 && <div className="observation-session-select">
+      <label htmlFor="observation-session">Session</label>
+      <select id="observation-session" value={selectedSessionId}
+        onChange={(event) => { setSelectedSessionId(event.target.value); setDetail(null); }}>
+        {sessions.map((item) => <option key={item.session_id} value={item.session_id}>
+          {item.status} · {new Date(item.started_at).toLocaleString()} · {item.session_id}
+        </option>)}
+      </select>
+    </div>}
+    {session && <div className="observation-session" aria-live="polite">
+      <p><strong>Status:</strong> {session.status} · <strong>Captured:</strong> {session.captured_count}
+        {" "}of {session.received_count} received
+        {session.evicted_count > 0 && ` · ${session.evicted_count} oldest capture(s) evicted`}
+      </p>
+      {session.last_error && <p role="alert">{session.last_error}</p>}
+      <p><strong>Topics:</strong> {session.topics.map((item) => <code key={item}>{item} </code>)}</p>
+      <p className="note">Retained in Workbench memory for up to {Math.round(session.retention_seconds / 60)} minutes after stopping, with a 200-message capture limit. Restarting the Workbench clears retained session data.</p>
+    </div>}
+    {session && <>
+      <div className="observation-filters">
+        <label htmlFor="observation-identifier">Exact message, event, correlation, causation, or payload identifier</label>
+        <input id="observation-identifier" value={identifier} onChange={(event) => setIdentifier(event.target.value)}
+          placeholder="Paste an identifier from a captured message" />
+        <label htmlFor="observation-topic-filter">Topic</label>
+        <select id="observation-topic-filter" value={topicFilter} onChange={(event) => setTopicFilter(event.target.value)}>
+          <option value="">All session topics</option>
+          {session.topics.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+      </div>
+      {messageError && <p role="alert">{messageError}</p>}
+      <div className="captured-message-layout">
+        <section aria-labelledby="captured-messages-heading">
+          <h3 id="captured-messages-heading">Captured messages</h3>
+          {messages.length === 0 && <p>No messages captured for these filters.</p>}
+          <ul className="observations">{messages.map((item) => <li key={item.capture_id}>
+            <article className="captured-message">
+              <button onClick={() => void inspect(item.capture_id)}>
+                <strong>{item.event_type ?? "Message"}</strong>
+                <code>{item.topic}</code>
+                <small>Broker published: {item.broker_published_at ?? "not supplied"}</small>
+                <small>Event occurred: {item.event_timestamp ?? "not supplied"}</small>
+                <small>Observed: {new Date(item.observed_at).toLocaleString()}</small>
+              </button>
+              <div className="identifier-list">
+                <button className="identifier-chip" onClick={() => setIdentifier(item.message_id)}>
+                  Pub/Sub message_id: {item.message_id || "not supplied"}
+                </button>
+                {Object.entries(item.identifiers).map(([name, value]) => <button className="identifier-chip"
+                  key={`${name}:${value}`} onClick={() => setIdentifier(value)}>{name}: {value}</button>)}
+              </div>
+            </article>
+          </li>)}</ul>
+        </section>
+        <section aria-labelledby="captured-message-detail-heading">
+          <h3 id="captured-message-detail-heading">Message inspection</h3>
+          {!detail && <p>Select a captured message to inspect its envelope and synthetic payload.</p>}
+          {detail && <>
+            <dl className="observation-timestamps">
+              <dt>Broker published</dt><dd>{detail.broker_published_at ?? "not supplied"}</dd>
+              <dt>Event occurred</dt><dd>{detail.event_timestamp ?? "not supplied"}</dd>
+              <dt>Observed by Workbench</dt><dd>{detail.observed_at}</dd>
+            </dl>
+            {detail.data_omitted && <p className="resource-warning">Message data omitted because it exceeds the per-message capture limit ({detail.message_bytes} bytes).</p>}
+            <h4>Event envelope</h4>
+            <pre>{JSON.stringify(detail.event_envelope ?? detail.message, null, 2)}</pre>
+            <h4>Synthetic payload</h4>
+            <pre>{JSON.stringify(detail.synthetic_payload, null, 2)}</pre>
+            {Object.keys(detail.attributes).length > 0 && <>
+              <h4>Pub/Sub attributes</h4><pre>{JSON.stringify(detail.attributes, null, 2)}</pre>
+            </>}
+          </>}
+        </section>
+      </div>
+    </>}
+  </section>;
+}
+
 function App() {
   const [topology, setTopology] = useState<Topology | null>(null);
   const [topologyError, setTopologyError] = useState("");
-  const [tab, setTab] = useState<"topology" | "diagnostics">("topology");
+  const [tab, setTab] = useState<"topology" | "diagnostics" | "observation">("topology");
   const [status, setStatus] = useState<Status | null>(null);
   const [inventory, setInventory] = useState<PubSubInventory | null>(null);
   const [page, setPage] = useState<Page | null>(null);
@@ -448,13 +722,14 @@ function App() {
     </header>
     <nav className="workbench-tabs" aria-label="Workbench views">
       <button aria-pressed={tab === "topology"} onClick={() => setTab("topology")}>Service topology</button>
+      <button aria-pressed={tab === "observation"} onClick={() => setTab("observation")}>Message observation</button>
       <button aria-pressed={tab === "diagnostics"} onClick={() => setTab("diagnostics")}>Demonstration diagnostics</button>
     </nav>
     {tab === "topology" ? <>
       {topologyError && <p role="alert">{topologyError}</p>}
       <TopologyView topology={topology} onRefresh={() => void refreshTopology()} />
       <p className="note">A declared relationship is not proof of message activity. Health is an independent liveness observation.</p>
-    </> : <DiagnosticsView
+    </> : tab === "observation" ? <MessageObservationView /> : <DiagnosticsView
       status={status}
       statusError={statusError}
       inventory={inventory}

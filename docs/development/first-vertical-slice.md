@@ -142,6 +142,21 @@ From the Platform repository root, start the Workbench:
 docker compose -f compose.yaml -f compose.workbench.yaml up --build -d workbench
 ```
 
+This default leaves synthetic publication disabled; local message observation
+is still available for topics containing only permitted synthetic data. To
+use publication and observation together, explicitly enable publication for
+the Workbench startup instead:
+
+```sh
+WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true docker compose -f compose.yaml -f compose.workbench.yaml up --build -d workbench
+```
+
+In Fish, use `env WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true docker compose -f
+compose.yaml -f compose.workbench.yaml up --build -d workbench`. Supply the
+override again when recreating the Workbench; otherwise Compose uses the safe
+default of `false`. Recreating the Workbench clears in-memory observation
+sessions, so stop and review them before changing the setting.
+
 Open `http://127.0.0.1:8083`. The Workbench joins the shared
 `robe-event-platform-dev` network and reads the Gmail service at
 `http://email-gmail:8000`, configured in `compose.workbench.yaml`. To add a
@@ -165,8 +180,8 @@ The graph uses Dagre's directed layout and recalculates on refresh; feedback
 cycles may require edges to travel against the primary direction.
 
 Synthetic publication is disabled by default. To enable it in the local
-Workbench composition, set `WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true` when
-starting the Workbench. Select an observed topic, choose a service-owned
+Workbench composition, use the explicit startup override above. Select an
+observed topic, choose a service-owned
 template, inspect its generated envelope and edit its JSON payload, then
 explicitly publish. The service must advertise the template and its
 same-origin Draft 2020-12 JSON Schema in its descriptor. Schemas may use local
@@ -176,6 +191,44 @@ or processing; a timeout leaves acceptance unknown. Do not retry blindly.
 Only synthetic, non-sensitive data belongs in these templates. Keep the
 Workbench bound to loopback and use this development network only with
 trusted local clients; it is not an authenticated production API.
+
+### Local message observation
+
+The **Message observation** view captures messages with separate, temporary
+Workbench-owned pull subscriptions. Select discovered topics before starting
+the session; for the Gmail example, select both
+`projects/robe-local/topics/communication-email-retrieval-requests` and
+`projects/robe-local/topics/communication-email-retrieved`. Confirm that
+these topics contain only permitted synthetic, non-sensitive data, then
+explicitly start observation. The Workbench creates its observer
+subscriptions before the session becomes active. It never pulls from or
+acknowledges the Gmail service's application subscription.
+
+With observation active, use **Service topology** to select the retrieval
+request topic, choose **Synthetic email retrieval request**, and explicitly
+publish it. Return to **Message observation** to inspect the request and
+resulting retrieved-email message. The captured envelope and payload are
+available separately; the exact Pub/Sub message ID and event, correlation,
+causation, and nested `*_id` values can be used to filter related captures.
+Broker publish time, event `occurred_at`, and Workbench observation time are
+displayed separately. They do not measure service execution or processing
+duration.
+
+Stop the session to delete its temporary observer subscriptions. Clear a
+stopped session to remove its retained captures. Captures are held only in
+Workbench memory, limited to 200 messages per session and 64 KiB of message
+data per capture, and expire one hour after stopping. Larger message bodies
+are omitted while their metadata remains visible. A Workbench restart clears
+all captured session data. Shutdown attempts to delete observer subscriptions,
+but an abrupt termination or broker error can leave them behind. The Workbench
+requests a one-hour subscription expiration policy, but automatic expiration
+in the emulator has not been verified and is not guaranteed. Inspect local
+subscription inventory after an interrupted session; identify any
+`workbench-observer-` resources before removing them, and never remove
+application-owned subscriptions. The synthetic-data confirmation is a
+developer attestation, not content validation: any publisher on an observed
+topic can send data to the observer. Structured service telemetry and
+performance benchmarking are not implemented.
 
 The **Demonstration diagnostics** view retains the reference publisher,
 Item/Audit consumer observations, and diagnostics described below. It is

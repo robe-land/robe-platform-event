@@ -6,6 +6,7 @@
   identifies dynamic local resource discovery as the immediate increment.
 - **Revised:** 2026-11-27 — permits explicitly enabled local synthetic
   publication under the restrictions below; discovery remains read-only.
+  Local message observation is decided separately in ADR-0007.
 
 ## Context
 
@@ -56,8 +57,9 @@ against the service-owned contract and retains its identity and correlation
 fields. A broker acknowledgment means only acceptance, not delivery or
 processing. Publication is disabled unless explicitly enabled, never targets
 GCP, and must not become a dependency of application processing. The
-Workbench does not consume, acknowledge, or modify broker messages or control
-containers.
+Workbench does not consume or acknowledge application-owned messages, modify
+broker messages, or control containers. ADR-0007 permits observation through
+separate Workbench-owned subscriptions.
 
 Distinguish observed records, records not observed, and unavailable or
 unknown sources. Label health checks as liveness and record timestamps as
@@ -71,10 +73,10 @@ than a historical event stream.
 The following dispositions apply under
 [ADR-0005](0005-evolutionary-architecture-and-incremental-delivery.md):
 
-- **Captured message inspection and consumer-processing visibility — defer.** Any
-  future visibility must be grounded in an authoritative source and must not
-  consume or acknowledge messages. Resource configuration, liveness, and
-  persisted records alone do not prove processing outcomes.
+- **Consumer-processing visibility — defer.** Local synthetic message capture
+  is accepted separately in ADR-0007 and must not consume or acknowledge
+  application-owned messages. Capture, resource configuration, liveness, and
+  persisted records alone do not prove service processing outcomes.
 - **Synthetic message publication — implement locally.** Explicitly enabled
   single-message experiments use service-owned contracts and templates; bulk
   publication and performance benchmarking remain deferred.

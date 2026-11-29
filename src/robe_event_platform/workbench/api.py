@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import asynccontextmanager
 from http.client import HTTPConnection, HTTPException as HTTPClientError
 from datetime import datetime, timezone
 from typing import Literal
@@ -12,6 +13,7 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Query, Request
 from google.api_core.exceptions import GoogleAPICallError, NotFound
 from google.cloud import pubsub_v1
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from robe_event_platform.database import DatabaseSettings
@@ -22,11 +24,31 @@ from robe_event_platform.local_config import (
 from robe_event_platform.workbench.observations import (
     connect, decode_cursor, event_detail, observations,
 )
+from robe_event_platform.workbench.observer import (
+    MAX_TOPICS_PER_SESSION, ObservationError, observation_manager,
+)
 from robe_event_platform.workbench.topology import build_topology
 from robe_event_platform.workbench import synthetic
 
 logger = logging.getLogger(__name__)
-app = FastAPI(title="Local Event Platform Workbench", docs_url=None, redoc_url=None)
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    yield
+    await run_in_threadpool(observation_manager.close)
+
+
+app = FastAPI(
+    title="Local Event Platform Workbench", docs_url=None, redoc_url=None, lifespan=lifespan,
+)
+
+
+class ObservationSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    topics: list[str] = Field(min_length=1, max_length=MAX_TOPICS_PER_SESSION)
+    synthetic_data_confirmed: bool
 
 
 def _safe_push_endpoint(value: str) -> str:
@@ -304,3 +326,76 @@ def inspect_event(event_id: UUID) -> dict:
     if all(source["status"] == "unknown" for source in result["sources"].values()):
         raise HTTPException(status_code=503, detail="Observation sources unavailable")
     return result
+
+
+@app.get("/api/v1/observation-sessions")
+def list_observation_sessions() -> dict:
+    return observation_manager.list_sessions()
+
+
+@app.post("/api/v1/observation-sessions")
+def start_observation_session(request: ObservationSessionRequest) -> dict:
+    if not request.synthetic_data_confirmed:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirm that selected topics contain only explicitly permitted synthetic data",
+        )
+    try:
+        host, project = require_local_pubsub()
+    except RuntimeError as error:
+        logger.exception("Local emulator configuration is unavailable for message observation")
+        raise HTTPException(status_code=503, detail="Local emulator configuration unavailable") from error
+    if host != LOCAL_EMULATOR_HOST or project != LOCAL_PROJECT_ID:
+        raise HTTPException(status_code=403, detail="Message observation is restricted to the local emulator")
+    inventory = _discover_topics(f"projects/{LOCAL_PROJECT_ID}")
+    if inventory["status"] != "available":
+        raise HTTPException(status_code=503, detail="Local topic discovery unavailable")
+    discovered = {resource["name"] for resource in inventory["resources"]}
+    if any(topic not in discovered for topic in request.topics):
+        raise HTTPException(status_code=404, detail="Every selected topic must be discovered in the local emulator")
+    try:
+        return observation_manager.start(request.topics)
+    except ObservationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.post("/api/v1/observation-sessions/{session_id}/stop")
+def stop_observation_session(session_id: UUID) -> dict:
+    try:
+        return observation_manager.stop(session_id)
+    except ObservationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.delete("/api/v1/observation-sessions/{session_id}")
+def clear_observation_session(session_id: UUID) -> dict:
+    try:
+        return observation_manager.clear(session_id)
+    except ObservationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.get("/api/v1/observation-sessions/{session_id}/messages")
+def list_captured_messages(
+    session_id: UUID,
+    identifier: str | None = Query(default=None, max_length=512),
+    topic: str | None = Query(default=None, max_length=1024),
+    event_type: str | None = Query(default=None, max_length=256),
+    limit: int = Query(default=100, ge=1, le=200),
+) -> dict:
+    try:
+        return observation_manager.messages(
+            session_id, identifier=identifier, topic=topic, event_type=event_type, limit=limit,
+        )
+    except ObservationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.get("/api/v1/observation-sessions/{session_id}/messages/{capture_id}")
+def inspect_captured_message(session_id: UUID, capture_id: UUID) -> dict:
+    try:
+        return observation_manager.message(session_id, capture_id)
+    except ObservationError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+

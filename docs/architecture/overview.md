@@ -23,7 +23,9 @@ guide](../development/first-vertical-slice.md).
 The local workbench, restricted synthetic publication, and observation limits are accepted in
 [ADR-0004](../decisions/0004-local-event-platform-workbench.md), with the
 service-oriented topology and descriptor contract established by
-[ADR-0006](../decisions/0006-service-oriented-workbench.md).
+[ADR-0006](../decisions/0006-service-oriented-workbench.md). Local
+Workbench-owned synthetic message observation is accepted in
+[ADR-0007](../decisions/0007-local-workbench-message-observation.md).
 
 ## Architectural guidance
 

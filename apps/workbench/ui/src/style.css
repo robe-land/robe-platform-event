@@ -109,6 +109,24 @@ button:disabled { opacity: .5; cursor: default; }
 .columns { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
 .observations { list-style: none; padding: 0; }
 .observation { width: 100%; text-align: left; margin-bottom: .5rem; background: var(--surface); display: grid; gap: .3rem; }
+.observation-topics { display: grid; gap: .4rem; max-height: 18rem; overflow: auto; margin: 1rem 0; padding: .8rem; border: 1px solid var(--border); border-radius: .5rem; }
+.topic-choice, .synthetic-confirmation { display: flex; align-items: flex-start; gap: .5rem; }
+.topic-choice code { overflow-wrap: anywhere; }
+.topic-choice input, .synthetic-confirmation input { width: auto; margin-top: .2rem; }
+.synthetic-confirmation { margin: .75rem 0; }
+.observation-session-select, .observation-filters { display: grid; gap: .4rem; max-width: 720px; margin: 1rem 0; }
+.observation-session-select select, .observation-filters select { min-width: 0; }
+.observation-session { padding: .75rem; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: .5rem; overflow-wrap: anywhere; }
+.observation-session code { margin-right: .4rem; }
+.captured-message-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; align-items: start; margin-top: 1rem; }
+.captured-message-layout > section { margin: 0; }
+.captured-message { padding: .65rem; margin-bottom: .5rem; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: .5rem; }
+.captured-message > button:first-child { width: 100%; display: grid; gap: .3rem; padding: .3rem; text-align: left; overflow-wrap: anywhere; }
+.identifier-list { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; }
+.identifier-chip { max-width: 100%; padding: .3rem .45rem; font-size: .75rem; text-align: left; overflow-wrap: anywhere; }
+.observation-timestamps { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem .75rem; overflow-wrap: anywhere; }
+.observation-timestamps dt { font-weight: 650; }
+.observation-timestamps dd { margin: 0; }
 code, pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 .badge { font-size: .75rem; text-transform: uppercase; color: var(--accent); }
 .search { display: flex; gap: .5rem; margin-top: .35rem; }
@@ -123,6 +141,7 @@ pre { font-size: .8rem; }
 }
 @media (max-width: 850px) {
   .columns { grid-template-columns: 1fr; }
+  .captured-message-layout { grid-template-columns: 1fr; }
   header { align-items: start; flex-direction: column; }
   main { padding: 1rem; }
 }

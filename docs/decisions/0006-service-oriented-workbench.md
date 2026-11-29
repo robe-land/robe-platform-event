@@ -61,9 +61,11 @@ Workbench composition joins the existing `robe-event-platform-dev` network
 and uses its already-running service endpoint and Pub/Sub emulator; it does
 not own or modify Gmail resources or consumer data.
 
-Message capture, downstream tracing, bulk publication, failure
-diagnostics beyond current liveness/configuration observations, performance
-benchmarking, remote access, and authorization changes remain deferred.
+Local synthetic message capture is accepted separately in
+[ADR-0007](0007-local-workbench-message-observation.md). Downstream tracing,
+bulk publication, failure diagnostics beyond current
+liveness/configuration observations, performance benchmarking, remote access,
+and authorization changes remain deferred.
 
 ## Consequences
 
@@ -81,4 +83,5 @@ extending version 1.
 
 This decision supersedes ADR-0004's demonstration-centric interface as the
 Workbench's primary experience. ADR-0004's local-only publication restrictions
-and observation limits continue to apply.
+and observation limits continue to apply, subject to ADR-0007's local
+Workbench-owned message capture decision.

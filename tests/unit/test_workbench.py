@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
+import pytest
 from google.api_core.exceptions import ServiceUnavailable
 from fastapi.testclient import TestClient
 
@@ -203,3 +204,100 @@ def test_pubsub_inventory_never_uses_a_non_local_emulator(monkeypatch) -> None:
 
     assert result["topics"]["status"] == "unknown"
     assert result["subscriptions"]["status"] == "unknown"
+
+
+def test_performance_experiment_is_disabled_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("WORKBENCH_SYNTHETIC_BENCHMARK_ENABLED", raising=False)
+    payload = {
+        "origin": "http://email-gmail:8000",
+        "template_id": "retrieval-request",
+        "request_topic": "projects/robe-local/topics/communication-email-retrieval-requests",
+        "transaction_count": 1,
+        "target_rate_per_second": 1,
+        "publisher_concurrency": 1,
+        "observation_window_seconds": 10,
+        "synthetic_data_confirmed": True,
+    }
+
+    response = TestClient(api.app, base_url="http://127.0.0.1:8083").post(
+        "/api/v1/performance-experiments",
+        json=payload,
+        headers={"X-Workbench-Intent": "synthetic-benchmark"},
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Performance benchmarking is disabled"
+
+
+@pytest.mark.parametrize(
+    ("rate", "expected_status"),
+    [(0.001, 200), (0.1, 200), (1, 200), (1.01, 200), (10, 200), (0, 422), (-1, 422), (10.01, 422)],
+)
+def test_performance_experiment_rate_bounds(monkeypatch, rate, expected_status) -> None:
+    monkeypatch.setattr(api.benchmark_manager, "require_enabled", lambda: None)
+    monkeypatch.setattr(api, "_discover_topics", lambda _: {})
+    monkeypatch.setattr(
+        api.benchmark_manager, "start", lambda **kwargs: {"rate": kwargs["target_rate_per_second"]},
+    )
+    payload = {
+        "origin": "http://email-gmail:8000",
+        "template_id": "retrieval-request",
+        "request_topic": "projects/robe-local/topics/communication-email-retrieval-requests",
+        "transaction_count": 1,
+        "target_rate_per_second": rate,
+        "publisher_concurrency": 1,
+        "observation_window_seconds": 10,
+        "synthetic_data_confirmed": True,
+    }
+
+    response = TestClient(api.app, base_url="http://127.0.0.1:8083").post(
+        "/api/v1/performance-experiments",
+        json=payload,
+        headers={"X-Workbench-Intent": "synthetic-benchmark"},
+    )
+
+    assert response.status_code == expected_status
+    if expected_status == 200:
+        assert response.json()["rate"] == rate
+
+
+def test_performance_experiment_rejects_out_of_bound_count_before_start() -> None:
+    payload = {
+        "origin": "http://email-gmail:8000",
+        "template_id": "retrieval-request",
+        "request_topic": "projects/robe-local/topics/communication-email-retrieval-requests",
+        "transaction_count": 101,
+        "target_rate_per_second": 1,
+        "publisher_concurrency": 1,
+        "observation_window_seconds": 10,
+        "synthetic_data_confirmed": True,
+    }
+
+    response = TestClient(api.app).post(
+        "/api/v1/performance-experiments",
+        json=payload,
+        headers={"X-Workbench-Intent": "synthetic-benchmark"},
+    )
+
+    assert response.status_code == 422
+
+
+def test_performance_experiment_rejects_observation_window_over_sixty_seconds() -> None:
+    payload = {
+        "origin": "http://email-gmail:8000",
+        "template_id": "retrieval-request",
+        "request_topic": "projects/robe-local/topics/communication-email-retrieval-requests",
+        "transaction_count": 1,
+        "target_rate_per_second": 1,
+        "publisher_concurrency": 1,
+        "observation_window_seconds": 61,
+        "synthetic_data_confirmed": True,
+    }
+
+    response = TestClient(api.app).post(
+        "/api/v1/performance-experiments",
+        json=payload,
+        headers={"X-Workbench-Intent": "synthetic-benchmark"},
+    )
+
+    assert response.status_code == 422

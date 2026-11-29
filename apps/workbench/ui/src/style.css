@@ -77,6 +77,17 @@ button:disabled { opacity: .5; cursor: default; }
 .synthetic-panel pre { margin: .25rem 0; }
 .synthetic-panel textarea { width: 100%; min-width: 0; resize: vertical; font-family: monospace; background: var(--surface); }
 .synthetic-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.benchmark-form { display: grid; gap: .5rem; max-width: 820px; }
+.benchmark-form .synthetic-confirmation { margin: .35rem 0; }
+.benchmark-session-select { display: grid; gap: .5rem; margin-top: 1rem; }
+.benchmark-result { margin-top: .75rem; padding: 1rem; background: var(--surface-subtle); border: 1px solid var(--border); border-radius: .5rem; overflow-wrap: anywhere; }
+.benchmark-metrics { display: grid; grid-template-columns: minmax(180px, max-content) minmax(80px, 1fr); gap: .35rem .75rem; }
+.benchmark-metrics dt { font-weight: 650; text-transform: capitalize; }
+.benchmark-metrics dd { margin: 0; }
+.benchmark-table-wrap { max-width: 100%; overflow-x: auto; }
+.benchmark-table { width: 100%; border-collapse: collapse; }
+.benchmark-table th, .benchmark-table td { padding: .5rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.benchmark-table code { display: block; min-width: 180px; }
 .react-flow__node.topology-node { width: 180px; height: 88px; display: flex; align-items: center; justify-content: center; padding: .5rem; color: var(--text); background: var(--surface); border-width: 2px; border-radius: .6rem; box-shadow: 0 2px 6px #0002; }
 .topology-node--service { border-color: var(--service) !important; }
 .topology-node--topic { border-color: var(--topic) !important; }

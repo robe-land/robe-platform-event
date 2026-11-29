@@ -4,8 +4,10 @@ import json
 from concurrent.futures import Future
 from copy import deepcopy
 from urllib.error import URLError
+from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -43,11 +45,15 @@ DESCRIPTOR = {
     "messaging": {
         "provider": "google-cloud-pubsub",
         "project_id": "robe-local",
-        "topics": [{"id": "requests", "name": "Requests", "role": "consumes"}],
+        "topics": [
+            {"id": "requests", "name": "Requests", "role": "consumes"},
+            {"id": "results", "name": "Results", "role": "publishes"},
+        ],
         "subscriptions": [],
         "synthetic_templates": [{
             "id": "request", "name": "Request", "topic_id": "requests",
             "template_path": "/template", "contract_path": "/contract",
+            "benchmark_outputs": [{"topic_id": "results", "event_type": "sample.completed"}],
         }],
     },
 }
@@ -60,7 +66,9 @@ def configured(monkeypatch):
     monkeypatch.setenv("PUBSUB_PROJECT_ID", "robe-local")
     monkeypatch.setattr(topology, "_service_urls", lambda: [ORIGIN])
     monkeypatch.setattr(api, "_discover_topics", lambda _: {
-        "status": "available", "resources": [{"name": TOPIC}],
+        "status": "available", "resources": [
+            {"name": TOPIC}, {"name": "projects/robe-local/topics/results"},
+        ],
     })
     documents = {
         f"{ORIGIN}{topology.DESCRIPTOR_PATH}": DESCRIPTOR,
@@ -93,8 +101,64 @@ def test_template_discovery_and_preview_do_not_publish(configured, monkeypatch):
     })
     assert listing.json()["templates"] == [{
         "id": "request", "name": "Request", "origin": ORIGIN, "service": "Sample",
+        "output_topics": ["projects/robe-local/topics/results"],
     }]
     assert preview.json() == MESSAGE
+
+
+def test_prepare_benchmark_requires_fresh_contract_valid_messages(configured, monkeypatch):
+    original = topology._read_json
+
+    def fresh_documents(url):
+        if url == f"{ORIGIN}/template":
+            message = deepcopy(MESSAGE)
+            message["event_id"] = str(uuid4())
+            message["correlation_id"] = message["event_id"]
+            return message
+        return original(url)
+
+    monkeypatch.setattr(topology, "_read_json", fresh_documents)
+    prepared = synthetic.prepare_benchmark(
+        ORIGIN, "request", TOPIC, 3,
+        {"status": "available", "resources": [
+            {"name": TOPIC}, {"name": "projects/robe-local/topics/results"},
+        ]},
+    )
+    assert len(prepared["messages"]) == 3
+    assert len({message["event_id"] for message in prepared["messages"]}) == 3
+    assert len({message["correlation_id"] for message in prepared["messages"]}) == 3
+    assert prepared["output_topics"] == ["projects/robe-local/topics/results"]
+    assert prepared["output_event_types"] == {
+        "projects/robe-local/topics/results": ["sample.completed"],
+    }
+
+
+@pytest.mark.parametrize("outputs", [None, [], [{"topic_id": "requests", "event_type": "sample.completed"}],
+                                      [{"topic_id": "results", "event_type": ""}]])
+def test_prepare_benchmark_requires_declared_published_output_types(configured, monkeypatch, outputs):
+    descriptor = deepcopy(DESCRIPTOR)
+    descriptor["messaging"]["synthetic_templates"][0]["benchmark_outputs"] = outputs
+    monkeypatch.setattr(synthetic, "_descriptor", lambda _: descriptor)
+
+    with pytest.raises(HTTPException) as error:
+        synthetic.prepare_benchmark(
+            ORIGIN, "request", TOPIC, 1,
+            {"status": "available", "resources": [
+                {"name": TOPIC}, {"name": "projects/robe-local/topics/results"},
+            ]},
+        )
+    assert error.value.status_code == 422
+
+
+def test_prepare_benchmark_rejects_repeated_template_identity(configured):
+    with pytest.raises(HTTPException) as error:
+        synthetic.prepare_benchmark(
+            ORIGIN, "request", TOPIC, 2,
+            {"status": "available", "resources": [
+                {"name": TOPIC}, {"name": "projects/robe-local/topics/results"},
+            ]},
+        )
+    assert getattr(error.value, "status_code", None) == 502
 
 
 def test_publish_validates_and_preserves_identity(configured, monkeypatch):

@@ -157,6 +157,29 @@ override again when recreating the Workbench; otherwise Compose uses the safe
 default of `false`. Recreating the Workbench clears in-memory observation
 sessions, so stop and review them before changing the setting.
 
+To enable the separate synthetic performance experiment, explicitly enable
+both publication and benchmarking:
+
+```sh
+WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true WORKBENCH_SYNTHETIC_BENCHMARK_ENABLED=true docker compose -f compose.yaml -f compose.workbench.yaml up --build -d workbench
+```
+
+In Fish, prefix the Compose command with
+`env WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true WORKBENCH_SYNTHETIC_BENCHMARK_ENABLED=true`.
+Both features remain disabled by default. The benchmark view selects a
+service-owned request template and supports 1–100 transactions, a target
+publication rate up to 10 per second, publisher concurrency 1–4, and an
+output-observation window of 1–60 seconds (default 10 seconds). Confirm that
+the request and declared output topics contain only permitted synthetic,
+non-sensitive data before starting. The Gmail scenario resolves each unique
+synthetic source identity to the same fixed fixture; it does not use Gmail
+authentication or access Gmail.
+
+For optional service-span durations, start the local telemetry composition
+and configure the Workbench OTLP endpoint to
+`http://otel-collector:4318`. Without a collector or Jaeger, the experiment
+still runs and reports span telemetry as unavailable.
+
 Open `http://127.0.0.1:8083`. The Workbench joins the shared
 `robe-event-platform-dev` network and reads the Gmail service at
 `http://email-gmail:8000`, configured in `compose.workbench.yaml`. To add a
@@ -227,10 +250,36 @@ subscription inventory after an interrupted session; identify any
 `workbench-observer-` resources before removing them, and never remove
 application-owned subscriptions. The synthetic-data confirmation is a
 developer attestation, not content validation: any publisher on an observed
-topic can send data to the observer. Structured service telemetry and
-performance benchmarking remain out of scope. The optional local tracing
-workflow below adds distributed trace context and service execution spans
-without changing message-observation or application-processing ownership.
+topic can send data to the observer. The separate Performance experiment view
+uses an identifier allowlist and metadata-only capture for its generated
+transactions; the optional local tracing workflow below adds distributed
+trace context and service execution spans without changing
+application-processing ownership.
+
+### Local synthetic performance experiments
+
+The **Performance experiment** view requires both
+`WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true` and
+`WORKBENCH_SYNTHETIC_BENCHMARK_ENABLED=true` when starting the Workbench.
+Choose the Gmail synthetic retrieval template, set the transaction count,
+target publication rate, publisher concurrency, and output-observation
+window, then confirm that both the request and declared output topics contain
+only permitted synthetic, non-sensitive data. The server enforces limits of
+100 transactions, 10 publications per second, concurrency 4, and a
+60-second observation window. The window defaults to 10 seconds and begins
+after outstanding publication calls settle. A benchmark-capable synthetic
+template must declare its expected output topics and event types in
+`benchmark_outputs`; each topic must be declared as published by the service.
+
+The experiment creates a Workbench-owned observer before publishing and
+retains only allowlisted transaction metadata. **Stop experiment** halts new
+publication scheduling, drains in-flight publishers, and still observes for
+the configured window before finalizing results. The experiment distinguishes
+broker acceptance from correlated output observation and optional Jaeger
+spans; missing telemetry, publisher timeouts, observation errors, and
+evictions are reported separately. This bounded local experiment is not a
+production load test and does not use Gmail authentication or the live Gmail
+API.
 
 ### Optional local distributed tracing
 
@@ -254,11 +303,11 @@ export enabled:
 env OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 docker compose up --build -d
 ```
 
-Start the Workbench with local tracing and explicit synthetic publication
-enabled:
+Start the Workbench with local tracing and both synthetic publication and
+performance experiments explicitly enabled:
 
 ```sh
-env OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true docker compose -f compose.yaml -f compose.workbench.yaml up --build -d workbench
+env OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318 WORKBENCH_SYNTHETIC_PUBLISH_ENABLED=true WORKBENCH_SYNTHETIC_BENCHMARK_ENABLED=true docker compose -f compose.yaml -f compose.workbench.yaml up --build -d workbench
 ```
 
 Open the Workbench at `http://127.0.0.1:8083` and Jaeger at
@@ -279,6 +328,11 @@ email/account/thread identifiers. Local sampling is always on. Omitting
 `OTEL_EXPORTER_OTLP_ENDPOINT` disables export; it is safe to stop the
 Collector while services continue running. Jaeger trace storage is
 ephemeral.
+
+In **Performance experiment**, start a bounded Gmail retrieval run and inspect
+the available span-duration percentiles alongside publication and output
+latencies. Jaeger is optional; the benchmark remains usable when trace
+collection is unavailable.
 
 The **Demonstration diagnostics** view retains the reference publisher,
 Item/Audit consumer observations, and diagnostics described below. It is
@@ -312,8 +366,9 @@ establish global order or complete history. The item observation list uses
 ledger rows; an item projection without a ledger entry is discoverable only by
 inspecting its event UUID. Audit fields are stored projection values, not a
 raw event archive. Partial list results do not offer a next-page cursor;
-refresh after recovery. The tool has no Docker, publishing, experiment, or
-fault-control interface.
+refresh after recovery. Demonstration diagnostics have no Docker or
+fault-control interface; synthetic publication and performance controls live
+in separate views.
 
 After exporting `.env`, `pytest tests/workbench -q` verifies the workbench
 against the running local stack. It publishes a uniquely identified demo

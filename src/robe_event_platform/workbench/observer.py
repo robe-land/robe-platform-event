@@ -97,6 +97,9 @@ class ObservationSession:
     status: str
     subscriber: Any
     subscriptions: dict[str, str]
+    owner: str = "developer"
+    identifier_allowlist: frozenset[str] | None = None
+    retain_payload: bool = True
     stop_event: threading.Event = field(default_factory=threading.Event)
     workers: list[threading.Thread] = field(default_factory=list)
     messages: deque[CapturedMessage] = field(
@@ -104,7 +107,10 @@ class ObservationSession:
     )
     seen_message_ids: set[tuple[str, str]] = field(default_factory=set)
     received_count: int = 0
+    filtered_count: int = 0
+    unidentifiable_count: int = 0
     evicted_count: int = 0
+    observation_error_count: int = 0
     stopped_at: datetime | None = None
     last_error: str | None = None
 
@@ -113,11 +119,15 @@ class ObservationSession:
             "session_id": str(self.session_id),
             "status": self.status,
             "topics": self.topics,
+            "owner": self.owner,
             "started_at": self.started_at.isoformat(),
             "stopped_at": self.stopped_at.isoformat() if self.stopped_at else None,
             "captured_count": len(self.messages),
             "received_count": self.received_count,
+            "filtered_count": self.filtered_count,
+            "unidentifiable_count": self.unidentifiable_count,
             "evicted_count": self.evicted_count,
+            "observation_error_count": self.observation_error_count,
             "last_error": self.last_error,
             "retention_seconds": int(SESSION_RETENTION.total_seconds()),
         }
@@ -155,10 +165,10 @@ def _identifiers(message: Any) -> tuple[dict[str, str], str | None, str | None]:
     )
 
 
-def _captured_message(topic: str, received: Any) -> CapturedMessage:
+def _captured_message(topic: str, received: Any, *, retain_payload: bool = True) -> CapturedMessage:
     message = received.message
     raw = bytes(message.data)
-    data_omitted = len(raw) > MAX_MESSAGE_BYTES
+    data_omitted = len(raw) > MAX_MESSAGE_BYTES or not retain_payload
     raw_data: str | None = None
     identifiers: dict[str, str] = {}
     event_type = None
@@ -170,6 +180,12 @@ def _captured_message(topic: str, received: Any) -> CapturedMessage:
             identifiers, event_type, event_timestamp = _identifiers(value)
         except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             raw_data = raw.decode("utf-8", errors="replace")
+    elif len(raw) <= MAX_MESSAGE_BYTES:
+        try:
+            value = json.loads(raw.decode("utf-8"))
+            identifiers, event_type, event_timestamp = _identifiers(value)
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+            pass
     attributes = {
         str(key): str(value)
         for key, value in getattr(message, "attributes", {}).items()
@@ -241,7 +257,14 @@ class ObservationManager:
                 failed.append(path)
         return failed
 
-    def start(self, topics: list[str]) -> dict[str, Any]:
+    def start(
+        self,
+        topics: list[str],
+        *,
+        owner: str = "developer",
+        identifier_allowlist: set[str] | frozenset[str] | None = None,
+        retain_payload: bool = True,
+    ) -> dict[str, Any]:
         try:
             host, project = require_local_pubsub()
         except RuntimeError as error:
@@ -252,6 +275,13 @@ class ObservationManager:
             raise ObservationError(
                 f"Select between one and {MAX_TOPICS_PER_SESSION} distinct discovered topics", 400,
             )
+        if owner not in {"developer", "performance_benchmark"}:
+            raise ObservationError("The observer owner is invalid", 400)
+        if identifier_allowlist is not None and (
+            not identifier_allowlist
+            or any(not isinstance(value, str) or not value or len(value) > 512 for value in identifier_allowlist)
+        ):
+            raise ObservationError("The observer identifier allowlist is invalid", 400)
         topic_prefix = f"projects/{LOCAL_PROJECT_ID}/topics/"
         if any(not topic.startswith(topic_prefix) or not topic[len(topic_prefix):] for topic in topics):
             raise ObservationError("Only discovered topics in the local emulator can be observed", 400)
@@ -294,6 +324,11 @@ class ObservationManager:
                 status="starting",
                 subscriber=subscriber,
                 subscriptions=subscriptions,
+                owner=owner,
+                identifier_allowlist=(
+                    frozenset(identifier_allowlist) if identifier_allowlist is not None else None
+                ),
+                retain_payload=retain_payload,
             )
             with self._lock:
                 self._sessions[session_id] = session
@@ -348,6 +383,8 @@ class ObservationManager:
             session = self._sessions.get(session_id)
             if session is not None:
                 session.last_error = message
+                if message is not None:
+                    session.observation_error_count += 1
 
     def _consume(self, session_id: UUID, topic: str, path: str) -> None:
         while True:
@@ -368,20 +405,31 @@ class ObservationManager:
                 continue
             self._set_error(session_id, None)
             for received in response.received_messages:
-                captured = _captured_message(topic, received)
+                captured = _captured_message(topic, received, retain_payload=session.retain_payload)
                 message_key = (topic, captured.message_id)
                 with self._lock:
                     current = self._sessions.get(session_id)
                     if current is None:
                         return
                     if message_key not in current.seen_message_ids:
-                        if len(current.messages) == MAX_MESSAGES_PER_SESSION:
-                            discarded = current.messages.popleft()
-                            current.seen_message_ids.discard((discarded.topic, discarded.message_id))
-                            current.evicted_count += 1
-                        current.messages.append(captured)
-                        current.seen_message_ids.add(message_key)
-                        current.received_count += 1
+                        allowed = current.identifier_allowlist is None or bool(
+                            current.identifier_allowlist.intersection(captured.identifiers.values())
+                        )
+                        if not allowed:
+                            current.filtered_count += 1
+                            if (
+                                not captured.identifiers
+                                or captured.message_bytes > MAX_MESSAGE_BYTES
+                            ):
+                                current.unidentifiable_count += 1
+                        else:
+                            if len(current.messages) == MAX_MESSAGES_PER_SESSION:
+                                discarded = current.messages.popleft()
+                                current.seen_message_ids.discard((discarded.topic, discarded.message_id))
+                                current.evicted_count += 1
+                            current.messages.append(captured)
+                            current.seen_message_ids.add(message_key)
+                            current.received_count += 1
                 try:
                     session.subscriber.acknowledge(
                         request={"subscription": path, "ack_ids": [received.ack_id]},
@@ -400,9 +448,11 @@ class ObservationManager:
             )
             return {"sessions": [session.summary() for session in sessions]}
 
-    def stop(self, session_id: UUID) -> dict[str, Any]:
+    def stop(self, session_id: UUID, *, owner: str | None = None) -> dict[str, Any]:
         with self._lock:
             session = self._session(session_id)
+            if session.owner != "developer" and owner != session.owner:
+                raise ObservationError("This observation session is managed by its owning Workbench feature", 409)
             if session.status == "stopped":
                 return session.summary()
             session.status = "stopping"
@@ -438,9 +488,11 @@ class ObservationManager:
         expiry.start()
         return result
 
-    def clear(self, session_id: UUID) -> dict[str, str]:
+    def clear(self, session_id: UUID, *, owner: str | None = None) -> dict[str, str]:
         with self._lock:
             session = self._session(session_id)
+            if session.owner != "developer" and owner != session.owner:
+                raise ObservationError("This observation session is managed by its owning Workbench feature", 409)
             if session.status != "stopped":
                 raise ObservationError("Stop the session and remove its observer resources before clearing it", 409)
             del self._sessions[session_id]
@@ -488,13 +540,13 @@ class ObservationManager:
 
     def close(self) -> None:
         with self._lock:
-            session_ids = [
-                session.session_id for session in self._sessions.values()
+            sessions = [
+                (session.session_id, session.owner) for session in self._sessions.values()
                 if session.status != "stopped"
             ]
-        for session_id in session_ids:
+        for session_id, owner in sessions:
             try:
-                self.stop(session_id)
+                self.stop(session_id, owner=owner)
             except ObservationError:
                 logger.exception("Could not clean up Workbench observation session %s", session_id)
 

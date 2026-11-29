@@ -32,6 +32,8 @@ Accepted decisions:
   Workbench-owned message observation.
 - [0008](0008-opentelemetry-distributed-tracing.md) — OpenTelemetry
   distributed tracing.
+- [0009](0009-local-workbench-performance-benchmarking.md) — local Workbench
+  synthetic performance benchmarking.
 
 Do not silently rewrite an accepted decision. Create a new ADR that explains
 what it supersedes and why.

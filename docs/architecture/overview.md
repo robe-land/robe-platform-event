@@ -26,6 +26,8 @@ service-oriented topology and descriptor contract established by
 [ADR-0006](../decisions/0006-service-oriented-workbench.md). Local
 Workbench-owned synthetic message observation is accepted in
 [ADR-0007](../decisions/0007-local-workbench-message-observation.md).
+Local synthetic distributed tracing and W3C context propagation are accepted
+in [ADR-0008](../decisions/0008-opentelemetry-distributed-tracing.md).
 
 ## Architectural guidance
 

@@ -15,8 +15,10 @@ from jsonschema import Draft202012Validator, FormatChecker
 from jsonschema.exceptions import SchemaError, ValidationError
 from referencing import Registry
 from referencing.exceptions import Unresolvable
+from opentelemetry.trace import SpanKind
 
 from robe_event_platform.local_config import LOCAL_PROJECT_ID, require_local_pubsub
+from robe_event_platform import telemetry
 from robe_event_platform.workbench import topology
 
 logger = logging.getLogger(__name__)
@@ -188,7 +190,20 @@ def publish(
     publisher = None
     try:
         publisher = pubsub_v1.PublisherClient()
-        message_id = publisher.publish(topic, data, retry=None, timeout=5).result(timeout=6)
+        with telemetry.get_tracer(__name__).start_as_current_span(
+            "messaging.publish",
+            kind=SpanKind.PRODUCER,
+            attributes={
+                "messaging.system": "gcp_pubsub",
+                "messaging.destination.name": topic.rsplit("/", 1)[-1],
+                "messaging.operation.type": "publish",
+                "event.type": message.get("event_type", ""),
+            },
+            record_exception=False,
+        ):
+            message_id = publisher.publish(
+                topic, data, retry=None, timeout=5, **telemetry.inject_trace_context(),
+            ).result(timeout=6)
     except FutureTimeout as error:
         logger.warning("Synthetic publication outcome unknown for %s", topic)
         raise HTTPException(

@@ -28,6 +28,10 @@ Accepted decisions:
   evolutionary architecture and incremental delivery.
 - [0006](0006-service-oriented-workbench.md) — service-oriented Workbench and
   descriptor contract.
+- [0007](0007-local-workbench-message-observation.md) — local
+  Workbench-owned message observation.
+- [0008](0008-opentelemetry-distributed-tracing.md) — OpenTelemetry
+  distributed tracing.
 
 Do not silently rewrite an accepted decision. Create a new ADR that explains
 what it supersedes and why.

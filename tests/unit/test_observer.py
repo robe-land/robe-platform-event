@@ -148,6 +148,70 @@ def test_large_message_data_is_omitted_but_capture_metadata_is_retained() -> Non
     assert captured.detail()["message"] is None
 
 
+def test_experiment_observer_retains_allowlisted_metadata_without_payload(monkeypatch) -> None:
+    subscriber = FakeSubscriber()
+    monkeypatch.setenv("PUBSUB_EMULATOR_HOST", LOCAL_EMULATOR_HOST)
+    monkeypatch.setenv("PUBSUB_PROJECT_ID", LOCAL_PROJECT_ID)
+    monkeypatch.setattr(observer.pubsub_v1, "SubscriberClient", lambda: subscriber)
+    manager = observer.ObservationManager()
+
+    started = manager.start(
+        [REQUEST_TOPIC, EVENT_TOPIC],
+        identifier_allowlist={"request-event-1"},
+        retain_payload=False,
+    )
+    session_id = UUID(started["session_id"])
+    assert subscriber.acknowledged_event.wait(timeout=2)
+
+    result = manager.messages(session_id)
+    assert len(result["messages"]) == 1
+    assert result["session"]["filtered_count"] == 0
+    detail = manager.message(session_id, UUID(result["messages"][0]["capture_id"]))
+    assert detail["data_omitted"] is True
+    assert detail["message"] is None
+    assert detail["identifiers"]["correlation_id"] == "request-event-1"
+    manager.stop(session_id)
+
+
+def test_experiment_observer_discards_unallowlisted_messages(monkeypatch) -> None:
+    subscriber = FakeSubscriber()
+    monkeypatch.setenv("PUBSUB_EMULATOR_HOST", LOCAL_EMULATOR_HOST)
+    monkeypatch.setenv("PUBSUB_PROJECT_ID", LOCAL_PROJECT_ID)
+    monkeypatch.setattr(observer.pubsub_v1, "SubscriberClient", lambda: subscriber)
+    manager = observer.ObservationManager()
+
+    started = manager.start([REQUEST_TOPIC], identifier_allowlist={"other-transaction"})
+    session_id = UUID(started["session_id"])
+    assert subscriber.acknowledged_event.wait(timeout=2)
+
+    result = manager.messages(session_id)
+    assert result["messages"] == []
+    assert result["session"]["filtered_count"] == 1
+    assert result["session"]["received_count"] == 0
+    manager.stop(session_id)
+
+
+def test_benchmark_owned_observation_requires_owner_for_stop_and_clear(monkeypatch) -> None:
+    subscriber = FakeSubscriber()
+    monkeypatch.setenv("PUBSUB_EMULATOR_HOST", LOCAL_EMULATOR_HOST)
+    monkeypatch.setenv("PUBSUB_PROJECT_ID", LOCAL_PROJECT_ID)
+    monkeypatch.setattr(observer.pubsub_v1, "SubscriberClient", lambda: subscriber)
+    manager = observer.ObservationManager()
+
+    started = manager.start([REQUEST_TOPIC], owner="performance_benchmark")
+    session_id = UUID(started["session_id"])
+    assert subscriber.acknowledged_event.wait(timeout=2)
+
+    with pytest.raises(observer.ObservationError) as error:
+        manager.stop(session_id)
+    assert error.value.status_code == 409
+    with pytest.raises(observer.ObservationError) as error:
+        manager.clear(session_id)
+    assert error.value.status_code == 409
+    assert manager.stop(session_id, owner="performance_benchmark")["status"] == "stopped"
+    assert manager.clear(session_id, owner="performance_benchmark")["status"] == "cleared"
+
+
 def test_start_requires_confirmation_and_only_discovered_local_topics(monkeypatch) -> None:
     monkeypatch.setattr(
         api, "require_local_pubsub", lambda: (LOCAL_EMULATOR_HOST, LOCAL_PROJECT_ID),

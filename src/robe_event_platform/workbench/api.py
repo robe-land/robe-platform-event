@@ -30,6 +30,10 @@ from robe_event_platform.workbench.observer import (
 )
 from robe_event_platform.workbench.topology import build_topology
 from robe_event_platform.workbench import synthetic
+from robe_event_platform.workbench.benchmark import (
+    BenchmarkError,
+    benchmark_manager,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +57,19 @@ class ObservationSessionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     topics: list[str] = Field(min_length=1, max_length=MAX_TOPICS_PER_SESSION)
+    synthetic_data_confirmed: bool
+
+
+class PerformanceExperimentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    origin: str = Field(min_length=1, max_length=1024)
+    template_id: str = Field(min_length=1, max_length=256)
+    request_topic: str = Field(min_length=1, max_length=1024)
+    transaction_count: int = Field(ge=1, le=100)
+    target_rate_per_second: float = Field(gt=0, le=10)
+    publisher_concurrency: int = Field(ge=1, le=4)
+    observation_window_seconds: int = Field(default=10, ge=1, le=60)
     synthetic_data_confirmed: bool
 
 
@@ -282,6 +299,56 @@ async def publish_synthetic(request: Request) -> dict:
     ):
         raise HTTPException(status_code=400, detail="Invalid publication request")
     return await run_in_threadpool(_publish_synthetic, value)
+
+
+@app.get("/api/v1/performance-experiments")
+def list_performance_experiments() -> dict:
+    return benchmark_manager.list()
+
+
+@app.post("/api/v1/performance-experiments")
+def start_performance_experiment(request: Request, value: PerformanceExperimentRequest) -> dict:
+    synthetic.require_browser_intent(request, "synthetic-benchmark")
+    try:
+        benchmark_manager.require_enabled()
+        inventory = _discover_topics(f"projects/{LOCAL_PROJECT_ID}")
+        return benchmark_manager.start(
+            origin=value.origin,
+            template_id=value.template_id,
+            request_topic=value.request_topic,
+            transaction_count=value.transaction_count,
+            target_rate_per_second=value.target_rate_per_second,
+            publisher_concurrency=value.publisher_concurrency,
+            observation_window_seconds=value.observation_window_seconds,
+            synthetic_data_confirmed=value.synthetic_data_confirmed,
+            inventory=inventory,
+        )
+    except BenchmarkError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.get("/api/v1/performance-experiments/{experiment_id}")
+def get_performance_experiment(experiment_id: UUID) -> dict:
+    try:
+        return benchmark_manager.get(experiment_id)
+    except BenchmarkError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.post("/api/v1/performance-experiments/{experiment_id}/stop")
+def stop_performance_experiment(experiment_id: UUID) -> dict:
+    try:
+        return benchmark_manager.stop(experiment_id)
+    except BenchmarkError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+
+
+@app.delete("/api/v1/performance-experiments/{experiment_id}")
+def clear_performance_experiment(experiment_id: UUID) -> dict:
+    try:
+        return benchmark_manager.clear(experiment_id)
+    except BenchmarkError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
 
 
 @app.get("/api/v1/status")

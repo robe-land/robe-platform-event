@@ -24,17 +24,20 @@ type PubSubInventory = { topics: ResourceGroup; subscriptions: ResourceGroup };
 type Observation = { consumer: string; event_id: string; event_type: string; contract_version: string; source: string; occurred_at: string; recorded_at: string };
 type Page = { observations: Observation[]; sources: Record<string, string>; next_cursor: string | null };
 type EventDetail = { event_id: string; sources: Record<string, { status: string; record: Record<string, unknown> | null }> };
-type SyntheticTemplate = { id: string; name: string; origin: string; service: string };
+type SyntheticTemplate = { id: string; name: string; origin: string; service: string; output_topics?: string[] };
 type SyntheticTemplates = { templates: SyntheticTemplate[]; errors: string[] };
 type Publication = { status: string; topic: string; message_id: string; event_id: string | null; correlation_id: string | null; causation_id: string | null };
 type ObservationSession = {
   session_id: string;
+  owner: string;
   status: string;
   topics: string[];
   started_at: string;
   stopped_at: string | null;
   captured_count: number;
   received_count: number;
+  filtered_count: number;
+  unidentifiable_count: number;
   evicted_count: number;
   last_error: string | null;
   retention_seconds: number;
@@ -60,6 +63,66 @@ type CapturedMessageDetail = CapturedMessage & {
   message: unknown;
   event_envelope: Record<string, unknown> | null;
   synthetic_payload: unknown;
+};
+type BenchmarkTemplate = SyntheticTemplate & { topic: string };
+type DurationSummary = { sample_count: number; p50_ms: number | null; p90_ms: number | null; p95_ms: number | null };
+type BenchmarkTransaction = {
+  event_id: string;
+  correlation_id: string;
+  publication_status: string;
+  broker_accepted_at: string | null;
+  message_id: string | null;
+  publish_latency_ms: number | null;
+  output_status: string;
+  output_event_id: string | null;
+  output_topic: string | null;
+  output_observed_at: string | null;
+  output_latency_ms: number | null;
+  trace_id: string | null;
+  duplicate_outputs: number;
+  error: string | null;
+};
+type PerformanceResults = {
+  counts: Record<string, number>;
+  rates_percent: Record<string, number | null>;
+  throughput_per_second: Record<string, number>;
+  latency: Record<string, DurationSummary>;
+  observation: {
+    status: string;
+    captured_count: number;
+    filtered_count: number;
+    unidentifiable_count: number;
+    evicted_count: number;
+    error_count: number;
+    last_error: string | null;
+  };
+  service_spans: {
+    status: string;
+    trace_count: number;
+    found_trace_count: number;
+    not_found_trace_count: number;
+    unavailable_trace_count: number;
+    spans: Record<string, DurationSummary>;
+  };
+  transactions: BenchmarkTransaction[];
+};
+type PerformanceExperiment = {
+  experiment_id: string;
+  status: string;
+  template_id: string;
+  request_topic: string;
+  output_topics: string[];
+  transaction_count: number;
+  target_rate_per_second: number;
+  publisher_concurrency: number;
+  observation_window_seconds: number;
+  created_at: string;
+  started_at: string | null;
+  settled_at: string | null;
+  observation_ends_at: string | null;
+  observer_session_id: string | null;
+  error: string | null;
+  results?: PerformanceResults;
 };
 type FlowNode = Node<{ label: React.ReactNode }>;
 type FlowEdge = Edge<{
@@ -555,10 +618,10 @@ function MessageObservationView() {
           disabled={busy || active || selectedTopics.length === 0 || !syntheticConfirmed}>
           Start observation
         </button>
-        {session && session.status !== "stopped" && <button onClick={() => void stop()} disabled={busy}>
+        {session && session.owner === "developer" && session.status !== "stopped" && <button onClick={() => void stop()} disabled={busy}>
           {session.status === "cleanup_required" ? "Retry stop and cleanup" : "Stop observation"}
         </button>}
-        {session?.status === "stopped" && <button onClick={() => void clearSession()} disabled={busy}>
+        {session && session.owner === "developer" && session.status === "stopped" && <button onClick={() => void clearSession()} disabled={busy}>
           Clear retained session
         </button>}
       </div>
@@ -578,6 +641,7 @@ function MessageObservationView() {
         {session.evicted_count > 0 && ` · ${session.evicted_count} oldest capture(s) evicted`}
       </p>
       {session.last_error && <p role="alert">{session.last_error}</p>}
+      {session.owner === "performance_benchmark" && <p className="note">Managed by the performance experiment; stop or clear it from that view.</p>}
       <p><strong>Topics:</strong> {session.topics.map((item) => <code key={item}>{item} </code>)}</p>
       <p className="note">Retained in Workbench memory for up to {Math.round(session.retention_seconds / 60)} minutes after stopping, with a 200-message capture limit. Restarting the Workbench clears retained session data.</p>
     </div>}
@@ -648,10 +712,249 @@ function MessageObservationView() {
   </section>;
 }
 
+function PerformanceBenchmarkView() {
+  const [templates, setTemplates] = useState<BenchmarkTemplate[]>([]);
+  const [templateChoice, setTemplateChoice] = useState("");
+  const [transactionCount, setTransactionCount] = useState("10");
+  const [targetRate, setTargetRate] = useState("1");
+  const [concurrency, setConcurrency] = useState("1");
+  const [observationWindow, setObservationWindow] = useState("10");
+  const [syntheticConfirmed, setSyntheticConfirmed] = useState(false);
+  const [experiments, setExperiments] = useState<PerformanceExperiment[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const selectedTemplate = templates[Number(templateChoice)];
+  const active = experiments.find((item) =>
+    !["completed", "stopped", "failed"].includes(item.status),
+  );
+  const selected = experiments.find((item) => item.experiment_id === selectedId) ?? active ?? experiments[0];
+
+  async function refreshExperiments() {
+    try {
+      const result = await syntheticRequest<{ experiments: PerformanceExperiment[] }>(
+        "/api/v1/performance-experiments",
+      );
+      setExperiments(result.experiments);
+      setSelectedId((current) =>
+        result.experiments.some((item) => item.experiment_id === current)
+          ? current
+          : result.experiments[0]?.experiment_id ?? "",
+      );
+      setError("");
+    } catch (failure) { setError(String(failure)); }
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    async function loadTemplates() {
+      try {
+        const resources = await syntheticRequest<PubSubInventory>("/api/v1/pubsub/resources");
+        if (resources.topics.status !== "available") throw new Error("Local topic discovery is unavailable.");
+        const groups = await Promise.all(resources.topics.resources.map(async ({ name }) => {
+          const params = new URLSearchParams({ topic: name });
+          const result = await syntheticRequest<SyntheticTemplates>(
+            `/api/v1/synthetic/templates?${params}`,
+          );
+          return result.templates.map((item) => ({ ...item, topic: name }));
+        }));
+        if (!cancelled) setTemplates(groups.flat());
+      } catch (failure) {
+        if (!cancelled) setError(String(failure));
+      }
+    }
+    void loadTemplates();
+    void refreshExperiments();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => void refreshExperiments(), 1000);
+    return () => window.clearInterval(timer);
+  }, [active?.experiment_id, active?.status]);
+
+  async function start(event: React.FormEvent) {
+    event.preventDefault();
+    if (!selectedTemplate) return;
+    setBusy(true);
+    setError("");
+    try {
+      const started = await syntheticRequest<PerformanceExperiment>("/api/v1/performance-experiments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Workbench-Intent": "synthetic-benchmark" },
+        body: JSON.stringify({
+          origin: selectedTemplate.origin,
+          template_id: selectedTemplate.id,
+          request_topic: selectedTemplate.topic,
+          transaction_count: Number(transactionCount),
+          target_rate_per_second: Number(targetRate),
+          publisher_concurrency: Number(concurrency),
+          observation_window_seconds: Number(observationWindow),
+          synthetic_data_confirmed: syntheticConfirmed,
+        }),
+      });
+      setExperiments((current) => [started, ...current]);
+      setSelectedId(started.experiment_id);
+      setSyntheticConfirmed(false);
+    } catch (failure) { setError(String(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function stop() {
+    if (!active) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await syntheticRequest<PerformanceExperiment>(
+        `/api/v1/performance-experiments/${encodeURIComponent(active.experiment_id)}/stop`,
+        { method: "POST" },
+      );
+      setExperiments((current) => current.map((item) =>
+        item.experiment_id === result.experiment_id ? result : item,
+      ));
+    } catch (failure) { setError(String(failure)); }
+    finally { setBusy(false); }
+  }
+
+  async function clear() {
+    if (!selected || !["completed", "stopped", "failed"].includes(selected.status)) return;
+    setBusy(true);
+    setError("");
+    try {
+      await syntheticRequest(
+        `/api/v1/performance-experiments/${encodeURIComponent(selected.experiment_id)}`,
+        { method: "DELETE" },
+      );
+      setExperiments((current) => current.filter((item) => item.experiment_id !== selected.experiment_id));
+      setSelectedId("");
+    } catch (failure) { setError(String(failure)); }
+    finally { setBusy(false); }
+  }
+
+  function durationText(value: DurationSummary): string {
+    return `n=${value.sample_count} · p50 ${value.p50_ms ?? "—"} ms · p90 ${value.p90_ms ?? "—"} ms · p95 ${value.p95_ms ?? "—"} ms`;
+  }
+
+  return <section aria-labelledby="performance-benchmark-heading">
+    <h2 id="performance-benchmark-heading">Synthetic performance experiment</h2>
+    <p className="note">
+      Local emulator only. The Workbench publishes fresh service-owned synthetic requests and observes
+      correlated output using its own temporary subscriptions. Broker acceptance, observed output,
+      and service spans are separate evidence. This is not a production load test.
+    </p>
+    {error && <p role="alert">{error}</p>}
+    <form className="benchmark-form" onSubmit={(event) => void start(event)}>
+      <label htmlFor="benchmark-template">Service-owned request template</label>
+      <select id="benchmark-template" value={templateChoice} disabled={busy || Boolean(active)}
+        onChange={(event) => setTemplateChoice(event.target.value)}>
+        <option value="">Select a template</option>
+        {templates.map((item, index) => <option value={index} key={`${item.origin}:${item.id}:${item.topic}`}>
+          {item.name} — {item.service} ({item.topic}; outputs: {(item.output_topics ?? []).join(", ") || "none declared"})
+        </option>)}
+      </select>
+      <label htmlFor="benchmark-count">Transaction count (1–100)</label>
+      <input id="benchmark-count" type="number" min="1" max="100" value={transactionCount}
+        disabled={busy || Boolean(active)} onChange={(event) => setTransactionCount(event.target.value)} />
+      <label htmlFor="benchmark-rate">Target publications per second (greater than 0, max 10)</label>
+      <input id="benchmark-rate" type="number" min="0" max="10" step="any" required value={targetRate}
+        disabled={busy || Boolean(active)} onChange={(event) => {
+          event.target.setCustomValidity(event.target.valueAsNumber === 0 ? "Target rate must be greater than 0." : "");
+          setTargetRate(event.target.value);
+        }} />
+      <label htmlFor="benchmark-concurrency">Publisher concurrency (1–4)</label>
+      <input id="benchmark-concurrency" type="number" min="1" max="4" value={concurrency}
+        disabled={busy || Boolean(active)} onChange={(event) => setConcurrency(event.target.value)} />
+      <label htmlFor="benchmark-window">Output-observation window after publishers settle (1–60 seconds)</label>
+      <input id="benchmark-window" type="number" min="1" max="60" value={observationWindow}
+        disabled={busy || Boolean(active)} onChange={(event) => setObservationWindow(event.target.value)} />
+      <label className="synthetic-confirmation">
+        <input type="checkbox" checked={syntheticConfirmed} disabled={busy || Boolean(active)}
+          onChange={(event) => setSyntheticConfirmed(event.target.checked)} />
+        I confirm the benchmark request and output topics contain only permitted synthetic, non-sensitive data.
+      </label>
+      <div className="synthetic-actions">
+        <button type="submit" disabled={busy || Boolean(active) || !selectedTemplate || !syntheticConfirmed}>
+          Start experiment
+        </button>
+        {active && <button type="button" disabled={busy} onClick={() => void stop()}>
+          Stop experiment
+        </button>}
+      </div>
+    </form>
+    {experiments.length > 0 && <div className="benchmark-session-select">
+      <label htmlFor="benchmark-experiment">Experiment</label>
+      <select id="benchmark-experiment" value={selected?.experiment_id ?? ""}
+        onChange={(event) => setSelectedId(event.target.value)}>
+        {experiments.map((item) => <option key={item.experiment_id} value={item.experiment_id}>
+          {item.status} · {new Date(item.created_at).toLocaleString()} · {item.experiment_id}
+        </option>)}
+      </select>
+      {selected && <div className="benchmark-result">
+        <p><strong>Status:</strong> {selected.status} · <strong>Window:</strong> {selected.observation_window_seconds}s
+          {selected.error ? ` · ${selected.error}` : ""}
+        </p>
+        {selected.results && <>
+          <h3>Transaction counts</h3>
+          <dl className="benchmark-metrics">{Object.entries(selected.results.counts).map(([name, value]) =>
+            <React.Fragment key={name}><dt>{name.replaceAll("_", " ")}</dt><dd>{value}</dd></React.Fragment>,
+          )}</dl>
+          <h3>Success and completion rates</h3>
+          <dl className="benchmark-metrics">{Object.entries(selected.results.rates_percent).map(([name, value]) =>
+            <React.Fragment key={name}><dt>{name.replaceAll("_", " ")}</dt>
+              <dd>{value === null ? "—" : `${value}%`}</dd></React.Fragment>,
+          )}</dl>
+          <h3>Throughput</h3>
+          <dl className="benchmark-metrics">{Object.entries(selected.results.throughput_per_second).map(([name, value]) =>
+            <React.Fragment key={name}><dt>{name.replaceAll("_", " ")}</dt><dd>{value}</dd></React.Fragment>,
+          )}</dl>
+          <h3>Latency percentiles</h3>
+          <ul>{Object.entries(selected.results.latency).map(([name, value]) =>
+            <li key={name}>{name.replaceAll("_", " ")}: {durationText(value)}</li>,
+          )}</ul>
+          <h3>Observation quality</h3>
+          <p>{selected.results.observation.status} · captured {selected.results.observation.captured_count}
+            {" "}· filtered {selected.results.observation.filtered_count}
+            {" "}· unidentifiable {selected.results.observation.unidentifiable_count}
+            {" "}· evicted {selected.results.observation.evicted_count}
+            {" "}· errors {selected.results.observation.error_count}
+            {selected.results.observation.last_error ? ` · ${selected.results.observation.last_error}` : ""}
+          </p>
+          <h3>Available service spans</h3>
+          <p>{selected.results.service_spans.status} · {selected.results.service_spans.found_trace_count}
+            {" "}of {selected.results.service_spans.trace_count} traces found; {selected.results.service_spans.unavailable_trace_count} unavailable
+          </p>
+          {Object.entries(selected.results.service_spans.spans).length > 0
+            ? <ul>{Object.entries(selected.results.service_spans.spans).map(([name, value]) =>
+              <li key={name}>{name}: {durationText(value)}</li>,
+            )}</ul>
+            : <p>No service-span durations are available for this experiment.</p>}
+          <h3>Transactions</h3>
+          <div className="benchmark-table-wrap"><table className="benchmark-table">
+            <thead><tr><th>Request event</th><th>Publication</th><th>Publish latency</th>
+              <th>Output</th><th>Output latency</th><th>Duplicates</th></tr></thead>
+            <tbody>{selected.results.transactions.map((item) => <tr key={item.event_id}>
+              <td><code>{item.event_id}</code></td>
+              <td>{item.publication_status}</td>
+              <td>{item.publish_latency_ms === null ? "—" : `${item.publish_latency_ms.toFixed(3)} ms`}</td>
+              <td>{item.output_status}{item.output_topic ? ` · ${item.output_topic}` : ""}</td>
+              <td>{item.output_latency_ms === null ? "—" : `${item.output_latency_ms.toFixed(3)} ms`}</td>
+              <td>{item.duplicate_outputs}</td>
+            </tr>)}</tbody>
+          </table></div>
+        </>}
+        {selected.status === "completed" || selected.status === "stopped" || selected.status === "failed"
+          ? <button disabled={busy} onClick={() => void clear()}>Clear retained experiment</button>
+          : null}
+      </div>}
+    </div>}
+  </section>;
+}
+
 function App() {
   const [topology, setTopology] = useState<Topology | null>(null);
   const [topologyError, setTopologyError] = useState("");
-  const [tab, setTab] = useState<"topology" | "diagnostics" | "observation">("topology");
+  const [tab, setTab] = useState<"topology" | "diagnostics" | "observation" | "benchmark">("topology");
   const [status, setStatus] = useState<Status | null>(null);
   const [inventory, setInventory] = useState<PubSubInventory | null>(null);
   const [page, setPage] = useState<Page | null>(null);
@@ -732,13 +1035,15 @@ function App() {
     <nav className="workbench-tabs" aria-label="Workbench views">
       <button aria-pressed={tab === "topology"} onClick={() => setTab("topology")}>Service topology</button>
       <button aria-pressed={tab === "observation"} onClick={() => setTab("observation")}>Message observation</button>
+      <button aria-pressed={tab === "benchmark"} onClick={() => setTab("benchmark")}>Performance experiment</button>
       <button aria-pressed={tab === "diagnostics"} onClick={() => setTab("diagnostics")}>Demonstration diagnostics</button>
     </nav>
     {tab === "topology" ? <>
       {topologyError && <p role="alert">{topologyError}</p>}
       <TopologyView topology={topology} onRefresh={() => void refreshTopology()} />
       <p className="note">A declared relationship is not proof of message activity. Health is an independent liveness observation.</p>
-    </> : tab === "observation" ? <MessageObservationView /> : <DiagnosticsView
+    </> : tab === "observation" ? <MessageObservationView /> : tab === "benchmark"
+      ? <PerformanceBenchmarkView /> : <DiagnosticsView
       status={status}
       statusError={statusError}
       inventory={inventory}

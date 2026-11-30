@@ -20,6 +20,15 @@
     "Unit tests",
     "Pub/Sub and PostgreSQL integration"
   ],
+  "branch_protection": {
+    "branches": {
+      "develop": [
+        "Unit tests",
+        "Pub/Sub and PostgreSQL integration"
+      ],
+      "main": []
+    }
+  },
   "required_review": false,
   "special_authorization": [
     "database",

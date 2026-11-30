@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">Event platform</title>
+  <desc id="description">Layered platform foundations connected to event nodes.</desc>
+  <rect width="256" height="256" rx="40" fill="#F8FAFC"/>
+  <g fill="none" stroke="#0F172A" stroke-linecap="round" stroke-linejoin="round" stroke-width="9">
+    <path d="m128 38 86 44-86 44-86-44 86-44Z" stroke="#D97706"/>
+    <path d="m42 112 86 44 86-44m-172 35 86 44 86-44"/>
+    <path d="M50 222h45m66 0h45m-111 0 23-19m43 19-23-19"/>
+  </g>
+  <circle cx="50" cy="222" r="7" fill="#D97706"/>
+  <circle cx="206" cy="222" r="7" fill="#D97706"/>
+</svg>

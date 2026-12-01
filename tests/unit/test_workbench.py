@@ -206,6 +206,68 @@ def test_pubsub_inventory_never_uses_a_non_local_emulator(monkeypatch) -> None:
     assert result["subscriptions"]["status"] == "unknown"
 
 
+def test_private_emulator_project_is_not_discovered_or_selectable(monkeypatch) -> None:
+    local_project = "projects/robe-local"
+    local_topic = "projects/robe-local/topics/synthetic-only"
+    private_topic = "projects/private-project-fixture/topics/retrieved-v2"
+    monkeypatch.setattr(
+        api,
+        "require_local_pubsub",
+        lambda: (api.LOCAL_EMULATOR_HOST, api.LOCAL_PROJECT_ID),
+    )
+    monkeypatch.setattr(
+        api.synthetic,
+        "require_local_pubsub",
+        lambda: (api.LOCAL_EMULATOR_HOST, api.LOCAL_PROJECT_ID),
+    )
+    monkeypatch.setenv("WORKBENCH_SYNTHETIC_PUBLISH_ENABLED", "true")
+
+    class Publisher:
+        transport = SimpleNamespace(close=lambda: None)
+
+        def list_topics(self, *, request, **_):
+            assert request["project"] == local_project
+            return iter([SimpleNamespace(name=local_topic)])
+
+    class Subscriber:
+        transport = SimpleNamespace(close=lambda: None)
+
+        def list_subscriptions(self, *, request, **_):
+            assert request["project"] == local_project
+            return iter(())
+
+    monkeypatch.setattr(api.pubsub_v1, "PublisherClient", Publisher)
+    monkeypatch.setattr(api.pubsub_v1, "SubscriberClient", Subscriber)
+    client = TestClient(api.app, base_url="http://127.0.0.1:8083")
+
+    inventory = client.get("/api/v1/pubsub/resources").json()
+    assert inventory["topics"]["resources"] == [{"name": local_topic}]
+    assert private_topic not in {
+        item["name"] for item in inventory["topics"]["resources"]
+    }
+
+    observation = client.post(
+        "/api/v1/observation-sessions",
+        json={"topics": [private_topic], "synthetic_data_confirmed": True},
+    )
+    assert observation.status_code == 404
+
+    publication = client.post(
+        "/api/v1/synthetic/publish",
+        json={
+            "origin": "http://email-gmail:8000",
+            "template_id": "retrieval-request",
+            "topic": private_topic,
+            "message": {},
+        },
+        headers={
+            "X-Workbench-Intent": "synthetic-publication",
+            "Origin": "http://127.0.0.1:8083",
+        },
+    )
+    assert publication.status_code == 404
+
+
 def test_performance_experiment_is_disabled_by_default(monkeypatch) -> None:
     monkeypatch.delenv("WORKBENCH_SYNTHETIC_BENCHMARK_ENABLED", raising=False)
     payload = {

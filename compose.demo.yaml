@@ -11,6 +11,9 @@ services:
       ITEM_PROJECTION_DB_PASSWORD: ${ITEM_PROJECTION_DB_PASSWORD:?Set ITEM_PROJECTION_DB_PASSWORD in .env}
     ports:
       - "127.0.0.1:55432:5432"
+    networks:
+      - default
+      - event-platform-dev
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -178,3 +181,7 @@ services:
 
 volumes:
   postgres-data:
+
+networks:
+  event-platform-dev:
+    name: robe-event-platform-dev
